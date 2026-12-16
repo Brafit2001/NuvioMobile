@@ -6,9 +6,11 @@ import com.nuvio.app.features.addons.enabledAddons
 import com.nuvio.app.features.debrid.DebridSettingsRepository
 import com.nuvio.app.features.debrid.DirectDebridPlayableResult
 import com.nuvio.app.features.debrid.DirectDebridPlaybackResolver
+import com.nuvio.app.features.servers.ServerPlayback
 import com.nuvio.app.features.streams.StreamAutoPlaySelector
 import com.nuvio.app.features.streams.StreamItem
 import com.nuvio.app.isIos
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -71,8 +73,11 @@ internal fun PlayerScreenRuntime.showErrorUnlessSourceFallback(message: String?)
 internal fun PlayerScreenRuntime.tryFallbackToNextSourceAfterError(message: String?): Boolean {
     if (sourceFallbackJob?.isActive == true) return true
     val settings = playerSettingsUiState
-    if (!settings.streamAutoPlayFallbackActive) return false
-    if (!isIos && settings.autoSwitchPlaybackEngineOnError) return false
+    val movieSources = args.quickPlayFallbacks.takeIf { args.quickPlayLanguage != null }
+    if (movieSources == null && !settings.streamAutoPlayFallbackActive) return false
+    if (movieSources != null && (movieSources.isEmpty() || !awaitingMovieAudio)) return false
+    // Language retries replace the engine switch on Android: another engine plays the same audio.
+    if (movieSources == null && !isIos && settings.autoSwitchPlaybackEngineOnError) return false
     if (initialLoadCompleted) return false
     val failedUrl = activeSourceUrl
     if (failedUrl.isBlank() || failedUrl != autoSelectedSourceUrl) return false
@@ -89,7 +94,7 @@ internal fun PlayerScreenRuntime.tryFallbackToNextSourceAfterError(message: Stri
     sourceFallbackJob = scope.launch {
         try {
             // Joins the shared source search, so results the stream screen already found are reused.
-            PlayerStreamsRepository.loadSources(
+            if (movieSources == null) PlayerStreamsRepository.loadSources(
                 type = contentType ?: parentMetaType,
                 videoId = videoId,
                 season = season,
@@ -98,7 +103,10 @@ internal fun PlayerScreenRuntime.tryFallbackToNextSourceAfterError(message: Stri
             var polls = 0
             while (sourceFallbackAttempts < playerSettingsUiState.streamAutoPlayFallbackMaxSources) {
                 val state = PlayerStreamsRepository.sourceState.value
-                val next = nextSourceFallbackCandidate(
+                val next = if (movieSources != null) {
+                    // The picker already ranked sources for this language. Never broaden that search.
+                    movieSources.firstOrNull { it.playerSourceIdentityKey() !in sourceFallbackTriedKeys } ?: break
+                } else nextSourceFallbackCandidate(
                     streams = state.groups.flatMap { it.streams },
                     settings = playerSettingsUiState,
                     triedKeys = sourceFallbackTriedKeys,
@@ -115,11 +123,30 @@ internal fun PlayerScreenRuntime.tryFallbackToNextSourceAfterError(message: Stri
                 next.playerSourceIdentityKey()?.let(sourceFallbackTriedKeys::add)
                 sourceFallbackAttempts++
 
-                val playable = when (
-                    val resolved = DirectDebridPlaybackResolver.resolveToPlayableStream(next, season, episode)
-                ) {
-                    is DirectDebridPlayableResult.Success -> resolved.stream
-                    else -> null
+                val playable = if (next.needsServerPreparation) {
+                    try {
+                        ServerPlayback.prepare(next)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        // Continue with the next source if preparation failed.
+                        null
+                    }
+                } else {
+                    when (val resolved = DirectDebridPlaybackResolver.resolveToPlayableStream(next, season, episode)) {
+                        is DirectDebridPlayableResult.Success -> resolved.stream
+                        else -> null
+                    }
+                }
+                if (activeSourceUrl != failedUrl) return@launch
+                if (movieSources != null && !awaitingMovieAudio) return@launch
+                if (movieSources != null && playable != null && isP2pStream(playable)) {
+                    switchToP2pSourceStream(playable)
+                    if (activeSourceUrl != failedUrl) {
+                        autoSelectedSourceUrl = activeSourceUrl
+                        return@launch
+                    }
+                    continue
                 }
                 val url = playable?.playableDirectUrl
                 if (playable == null || url.isNullOrBlank() || url == failedUrl) {
@@ -131,7 +158,7 @@ internal fun PlayerScreenRuntime.tryFallbackToNextSourceAfterError(message: Stri
                 return@launch
             }
         } finally {
-            PlayerStreamsRepository.stopSourcesLoading()
+            if (movieSources == null) PlayerStreamsRepository.stopSourcesLoading()
         }
         // The last source that failed may have been saved for reuse.
         removeFailedStreamFromCache()

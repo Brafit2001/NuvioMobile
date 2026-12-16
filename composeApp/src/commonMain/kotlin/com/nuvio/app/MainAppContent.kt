@@ -110,10 +110,12 @@ import com.nuvio.app.features.downloads.DownloadsRepository
 import com.nuvio.app.features.home.HomeCatalogSection
 import com.nuvio.app.features.home.HomeCatalogSettingsRepository
 import com.nuvio.app.features.home.HomeRepository
+import com.nuvio.app.features.servers.ServerCatalog
 import com.nuvio.app.features.home.buildAddonCatalogRefreshSignature
 import com.nuvio.app.features.home.opensDetails
 import com.nuvio.app.features.home.components.shouldBlurContinueWatchingArtwork
 import com.nuvio.app.features.library.LibraryItem
+import com.nuvio.app.features.library.WatchedMovieLibraryCleanup
 import com.nuvio.app.features.library.LibraryRepository
 import com.nuvio.app.features.library.LibrarySection
 import com.nuvio.app.features.library.rememberLibrarySectionTitleResolver
@@ -246,6 +248,9 @@ internal fun MainAppContent(
             }
             remember {
                 CollectionSyncService.startObserving()
+            }
+            remember {
+                WatchedMovieLibraryCleanup.startObserving()
             }
             remember {
                 ProfileSettingsSync.startObserving()
@@ -1011,6 +1016,8 @@ internal fun MainAppContent(
                 return
             }
 
+            val resumePrevious = !isIos && !manualSelection && !startFromBeginning &&
+                (targetResumePositionMs > 0L || (targetResumeProgressFraction ?: 0f) > 0f)
             val streamLaunchId = StreamLaunchStore.put(
                 StreamLaunch(
                     profileId = activePlaybackProfileId,
@@ -1029,7 +1036,8 @@ internal fun MainAppContent(
                     pauseDescription = pauseDescription,
                     resumePositionMs = if (startFromBeginning) 0L else resumePositionMs,
                     resumeProgressFraction = targetResumeProgressFraction,
-                    manualSelection = manualSelection,
+                    resumePrevious = resumePrevious,
+                    manualSelection = manualSelection || resumePrevious,
                     startFromBeginning = startFromBeginning,
                 ),
             )
@@ -1348,6 +1356,25 @@ internal fun MainAppContent(
                     sharedTransitionScope = this@SharedTransitionLayout,
                     entryProvider = entryProvider<NavKey> {
                 entry<TabsRoute> {
+                    var quickMovie by remember(activePlaybackProfileId, selectedTab, currentRoute) {
+                        mutableStateOf<StreamLaunch?>(null)
+                    }
+                    val quickPlayHome = !isIos && selectedTab == AppScreenTab.Home && currentRoute is TabsRoute
+                    quickMovie?.let { movie ->
+                        MovieAudioPicker(
+                            movie = movie,
+                            p2pEnabled = p2pSettingsUiState.p2pEnabled,
+                            onDismiss = { quickMovie = null },
+                            onDetails = {
+                                quickMovie = null
+                                navController.navigate(DetailRoute(type = movie.type, id = movie.parentMetaId ?: movie.videoId, title = movie.title))
+                            },
+                            onPlay = { launch ->
+                                quickMovie = null
+                                navController.navigate(StreamRoute(launchId = StreamLaunchStore.put(launch), title = launch.title))
+                            },
+                        )
+                    }
                     MainTabsDestination(
                         selectedTab = selectedTab,
                         initialHomeReady = initialHomeReady,
@@ -1395,7 +1422,21 @@ internal fun MainAppContent(
                         actions = { isTabletLayout ->
                             AppTabActions(
                                 onCatalogClick = onCatalogClick,
-                                onPosterClick = navController::openPreview,
+                                onPosterClick = { meta ->
+                                    val quickPlay = quickPlayHome && ServerCatalog.collectionTarget(meta) == null
+                                    val started = if (quickPlay) meta.startedItem() else null
+                                    when {
+                                        started != null -> {
+                                            PosterZoomAnchorHolder.consume()
+                                            openContinueWatching(started, false, false)
+                                        }
+                                        quickPlay && meta.type == "movie" -> {
+                                            PosterZoomAnchorHolder.consume()
+                                            quickMovie = meta.movieLaunch(activePlaybackProfileId)
+                                        }
+                                        else -> navController.openPreview(meta)
+                                    }
+                                },
                                 onPosterLongClick = { meta ->
                                     openPosterActions(PosterActionTarget(preview = meta))
                                 },
@@ -1450,7 +1491,17 @@ internal fun MainAppContent(
                                     }
                                 },
                                 onDownloadsClick = { navController.navigate(DownloadsRoute(downloadsTitle)) },
-                                onContinueWatchingClick = onContinueWatchingClick,
+                                onContinueWatchingClick = { item ->
+                                    if (quickPlayHome && item.hasPlaybackToResume) {
+                                        PosterZoomAnchorHolder.consume()
+                                        openContinueWatching(item, false, false)
+                                    } else if (quickPlayHome && item.parentMetaType == "movie" && !item.isCloudLibraryContinueWatchingItem()) {
+                                        PosterZoomAnchorHolder.consume()
+                                        quickMovie = item.movieLaunch(activePlaybackProfileId)
+                                    } else {
+                                        onContinueWatchingClick(item)
+                                    }
+                                },
                                 onContinueWatchingLongPress = onContinueWatchingLongPress,
                                 onSwitchProfile = onSwitchProfile,
                                 onSettingsPageClick = if (useNativeNavigation && !isTabletLayout) {

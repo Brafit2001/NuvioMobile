@@ -928,6 +928,7 @@ object WatchProgressRepository {
             lastStreamSubtitle = cached?.lastStreamSubtitle,
             pauseDescription = cached?.pauseDescription,
             lastSourceUrl = cached?.lastSourceUrl,
+            lastAudioLanguage = cached?.lastAudioLanguage,
             isCompleted = isWatchProgressComplete(position, duration, false),
             progressKey = resolvedProgressKey(),
         )
@@ -1355,6 +1356,7 @@ object WatchProgressRepository {
             lastStreamSubtitle = session.lastStreamSubtitle,
             pauseDescription = session.pauseDescription,
             lastSourceUrl = session.lastSourceUrl,
+            lastAudioLanguage = session.lastAudioLanguage,
             isCompleted = isCompleted,
         ).normalizedCompletion()
 

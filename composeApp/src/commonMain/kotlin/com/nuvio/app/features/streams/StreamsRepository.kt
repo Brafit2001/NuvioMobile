@@ -520,6 +520,22 @@ object StreamsRepository {
         _uiState.update { it.copy(selectedFilter = addonId) }
     }
 
+    /** Use the results already loaded for the picker or for resuming a video. */
+    internal fun playRankedSources(requestToken: String, streams: List<StreamItem>): Boolean {
+        if (_uiState.value.requestToken != requestToken || streams.isEmpty()) return false
+        cancelLoading()
+        _uiState.update { current ->
+            current.copy(
+                autoPlayDecided = true,
+                autoPlayStream = streams.first(),
+                autoPlayCandidates = streams,
+                isDirectAutoPlayFlow = true,
+                showDirectAutoPlayOverlay = true,
+            )
+        }
+        return true
+    }
+
     fun consumeAutoPlay() {
         activeRequestKey = null
         _uiState.update {

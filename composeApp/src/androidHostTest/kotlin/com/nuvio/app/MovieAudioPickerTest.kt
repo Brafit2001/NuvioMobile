@@ -4,6 +4,9 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import com.nuvio.app.features.player.AvailableLanguageOptions
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.performScrollTo
+import com.nuvio.app.features.player.movieAudioLanguageTags
 import com.nuvio.app.core.ui.NuvioTheme
 import com.nuvio.app.features.debrid.DebridSettings
 import com.nuvio.app.features.player.AudioTrack
@@ -15,6 +18,7 @@ import com.nuvio.app.features.streams.StreamClientResolveParsed
 import com.nuvio.app.features.streams.StreamClientResolveRaw
 import com.nuvio.app.features.streams.StreamClientResolveStream
 import com.nuvio.app.features.streams.StreamItem
+import com.nuvio.app.features.streams.StreamParser
 import com.nuvio.app.features.streams.movieAudioChoices
 import kotlinx.coroutines.runBlocking
 import nuvio.composeapp.generated.resources.Res
@@ -37,7 +41,73 @@ private fun source(label: String) = StreamItem(
 private fun options(vararg items: StreamItem) =
     movieAudioChoices(items.toList(), DebridSettings(), p2pEnabled = false, movieTitle = "The Italian Job")
 
+private fun measuredMovie(audio: String = "es-es", resolution: Int = 1080, cached: Boolean = true) =
+    StreamParser.parse(
+        """{"streams":[{"name":"🔥4K UHD 🇪🇸","description":"📝 🇪🇸","url":"https://example.org/$audio/$resolution",
+            "behaviorHints":{"filename":"Film.Spanish.2160p.mkv","nuvioMedia":{"source":"stremthru",
+            "cached":$cached,"resolution":$resolution,"audio":["$audio"],"subtitles":["es"]}}}]}""",
+        "AIOStreams", "addon:nuvio"
+    ).single()
+
 class MovieAudioSelectionTest {
+    @Test
+    fun initialPlayerPreferencesFavorTheChosenRegion() {
+        assertEquals("es-es", movieAudioLanguageTags("es").first())
+        assertEquals("es-419", movieAudioLanguageTags("es-419").first())
+        assertTrue("es-mx" in movieAudioLanguageTags("es-419"))
+        assertEquals(listOf("en", "eng"), movieAudioLanguageTags("en"))
+    }
+
+    @Test fun measuredTracksOverrideFilenameAndNeverPromoteSubtitlesOrUncachedFiles() {
+        val en = measuredMovie("en")
+        assertEquals("en", options(en).single().language)
+        assertTrue(options(measuredMovie("und")).isEmpty())
+        assertTrue(options(measuredMovie(cached = false)).isEmpty())
+        val spain = measuredMovie()
+        val estimate = source("4K [Esp]")
+        val choice = options(estimate, spain, measuredMovie("es", 2160, cached = false)).single()
+        assertEquals(listOf(spain, estimate), choice.streams)
+        assertEquals("✓ 1080p", choice.qualityLabel)
+    }
+
+    @Test fun ghostSoldierPrefersVerifiedSpanish4kAndBreaksTiesByRegion() {
+        val spain = measuredMovie()
+        val generic = measuredMovie("es", 2160)
+        val latino = measuredMovie("es-419", 2160)
+        val englishWithSpanishSubs = measuredMovie("en", 2160)
+        val estimate = source("4K [Esp]")
+        val rows = options(latino, englishWithSpanishSubs, estimate, spain, generic).associateBy { it.language }
+        val choice = rows.getValue("es")
+        assertEquals(listOf(generic, spain, estimate), choice.streams)
+        assertEquals(2160, choice.resolution)
+        assertEquals("✓ 4K", choice.qualityLabel)
+        assertEquals(false, choice.media?.castilian)
+        assertEquals(listOf(latino), rows.getValue("es-419").streams)
+        val spain4k = measuredMovie("es-es", 2160)
+        assertEquals(listOf(spain4k, generic, spain), options(generic, spain, spain4k).single().streams)
+        assertEquals(spain, options(latino, englishWithSpanishSubs, spain).first { it.language == "es" }.streams.single())
+    }
+
+    @Test fun explicitSpainBeatsGenericAndCannotFallBackToLatino() {
+        val tracks = listOf(
+            AudioTrack(0, "a", "Spanish", "spa", isSelected = true),
+            AudioTrack(1, "b", "Spanish (Latin America)", "spa"),
+            AudioTrack(2, "c", "Castellano", "spa"),
+        )
+        assertEquals(2, movieAudioTrackIndex(tracks, "es"))
+        assertEquals(1, movieAudioTrackIndex(tracks, "es-419"))
+        assertEquals(-1, movieAudioTrackIndex(listOf(tracks[1]), "es"))
+        assertEquals(-1, movieAudioTrackIndex(listOf(tracks[2]), "es-419"))
+    }
+
+    @Test fun subtitleFlagsAreNotAudioChoices() {
+        val en = source("1080p 🗣️ 🇬🇧📝 🇪🇸 / 🇬🇧")
+        val multi = source("1080p 🗣️ 🇷🇺 / 🇬🇧📝 🇪🇸 / 🇵🇹")
+        assertEquals(setOf("en", "ru"), options(en, multi).map { it.language }.toSet())
+        assertTrue(options(source("📝 🇪🇸")).isEmpty())
+        assertEquals("es", options(source("📝 🇬🇧\n🗣️ 🇪🇸")).single().language)
+    }
+
     @Test
     fun onlyPlayableSourcesWithTheRequestedAudioAreRanked() {
         val link = source("4K [Esp]").copy(url = null, externalUrl = "https://example.org/reviews")
@@ -106,6 +176,32 @@ class MovieAudioSelectionTest {
 class MovieAudioDialogTest {
     @get:Rule val compose = createComposeRule()
 
+    @Test fun measuredQualityAndSpainAreVisibleBeforePlayback() {
+        val choices = options(measuredMovie())
+        var selected: MovieAudioChoice? = null
+        compose.setContent {
+            NuvioTheme { MovieAudioDialog("Test", choices, false, false, { selected = it }, {}, {}, {}) }
+        }
+        compose.onNodeWithText("🇪🇸").assertExists()
+        compose.onNodeWithText("✓ 1080p").assertExists()
+        compose.onNodeWithText("Castellano").performClick()
+        compose.runOnIdle { assertEquals("es", selected?.language) }
+    }
+
+    @Test fun selectSpanish4kWithoutClaimingAnUnspecifiedRegion() {
+        val uhd = measuredMovie("es", 2160)
+        val choices = options(measuredMovie(), uhd, measuredMovie("es-419", 1080))
+        var selected: MovieAudioChoice? = null
+        compose.setContent {
+            NuvioTheme { MovieAudioDialog("Test", choices, false, false, { selected = it }, {}, {}, {}) }
+        }
+        compose.onNodeWithText("🇪🇸").assertExists()
+        compose.onNodeWithText("🇲🇽").assertExists()
+        compose.onNodeWithText("Castellano").assertDoesNotExist()
+        compose.onNodeWithText("✓ 4K").performClick()
+        compose.runOnIdle { assertEquals(uhd, selected?.streams?.first()) }
+    }
+
     @Test
     fun languagesHaveFlagsWithEnglishAndSpanishFirst() {
         val choices = options(source("4K 🇯🇵 / 🇫🇷"), source("1080p 🇪🇸 / 🇬🇧"))
@@ -115,12 +211,30 @@ class MovieAudioDialogTest {
             }
         }
         val rows = listOf("🇬🇧", "🇪🇸", "🇯🇵", "🇫🇷").map {
-            compose.onNodeWithText(it).fetchSemanticsNode().boundsInRoot.top
+            compose.onNodeWithText(it).fetchSemanticsNode().boundsInRoot
         }
-        assertTrue(rows.zipWithNext().all { (first, next) -> first < next })
+        assertTrue(rows.zipWithNext().all { (first, next) -> first.top < next.top || (first.top == next.top && first.left < next.left) })
         assertEquals("🇲🇽", movieLanguageFlag("es-419"))
         assertEquals("🇧🇷", movieLanguageFlag("pt-BR"))
         assertTrue(AvailableLanguageOptions.all { movieLanguageFlag(it.code).length == 4 })
+    }
+
+    @Test
+    @Config(qualifiers = "es-w780dp-h360dp-land-xxhdpi")
+    fun landscapeWithLongTitleCanScrollToAndPlayTheLastLanguage() {
+        val choices = listOf("en", "es", "es-419", "ja", "pt-br", "fr", "it", "de", "ko", "zh", "nl", "pl")
+            .map { MovieAudioChoice(it, 1080, emptyList()) }
+        var selected: String? = null
+        compose.setContent {
+            NuvioTheme {
+                MovieAudioDialog(
+                    "El señor de los anillos: La comunidad del anillo", choices, false, false,
+                    { selected = it.language }, {}, {}, {},
+                )
+            }
+        }
+        compose.onNodeWithText("🇵🇱").performScrollTo().assertIsDisplayed().performClick()
+        compose.runOnIdle { assertEquals("pl", selected) }
     }
 
     @Test

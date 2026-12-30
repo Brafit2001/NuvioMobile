@@ -431,9 +431,18 @@ kotlin {
     sourceSets {
         val commonMain by getting {
             kotlin.srcDir(generatedRuntimeConfigDir)
+            val media = rootProject.file("../media-info/client")
+            kotlin.srcDir(if (media.resolve("NuvioMedia.kt").isFile) media else project.file("src/standalone/media"))
         }
         androidMain {
             kotlin.srcDir(project.file(androidDistributionSourceDir))
+            val tailnet = rootProject.file("../tailnet")
+            if (tailnet.resolve("shared/Endpoint.kt").isFile) {
+                kotlin.srcDir(tailnet.resolve("shared"))
+                kotlin.srcDir(tailnet.resolve("android"))
+            } else {
+                kotlin.srcDir(project.file("src/standalone/tailnet"))
+            }
             if (androidDistribution == "full") {
                 kotlin.srcDir(fullCommonSourceDir)
             }
@@ -441,6 +450,7 @@ kotlin {
             dependencies {
                 implementation(libs.compose.uiToolingPreview)
                 implementation(libs.androidx.appcompat)
+                implementation("com.google.zxing:core:3.5.3")
                 implementation(libs.androidx.activity.compose)
                 implementation(libs.androidx.core.splashscreen)
                 implementation(libs.androidx.work.runtime)

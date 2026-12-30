@@ -198,7 +198,7 @@ internal fun normalizeMimeType(contentType: String?): String? {
     }
 }
 
-private fun inferMimeTypeFromPath(path: String?): String? {
+internal fun inferMimeTypeFromPath(path: String?): String? {
     val normalized = path
         ?.trim()
         ?.lowercase(Locale.US)

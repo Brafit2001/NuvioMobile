@@ -16,6 +16,8 @@ internal object NuvioExoPlayerPerformanceHelper {
     private const val MIN_BUFFER_MB = 25
     private const val MIN_BUFFER_MS = 15_000
     private const val MAX_BUFFER_MS = 45_000
+    private const val NETWORK_START_MS = 750
+    private const val NETWORK_REBUFFER_MS = 2_000
     private const val BUFFER_FOR_PLAYBACK_MS = 3_000
     private const val LOCAL_FILE_MIN_BUFFER_MS = 5_000
     private const val LOCAL_FILE_MAX_BUFFER_MS = 15_000
@@ -99,8 +101,8 @@ internal object NuvioExoPlayerPerformanceHelper {
                 .setBufferDurationsMs(
                     DefaultLoadControl.DEFAULT_MIN_BUFFER_MS,
                     50_000,
-                    DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_MS,
-                    DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS,
+                    NETWORK_START_MS,
+                    NETWORK_REBUFFER_MS,
                 )
                 .build()
         }
@@ -110,8 +112,8 @@ internal object NuvioExoPlayerPerformanceHelper {
             targetBufferMb = targetBufferMb,
             minBufferMs = MIN_BUFFER_MS,
             maxBufferMs = MAX_BUFFER_MS,
-            bufferForPlaybackMs = BUFFER_FOR_PLAYBACK_MS,
-            bufferForPlaybackAfterRebufferMs = BUFFER_FOR_PLAYBACK_MS,
+            bufferForPlaybackMs = NETWORK_START_MS,
+            bufferForPlaybackAfterRebufferMs = NETWORK_REBUFFER_MS,
             backBufferMs = PlaybackBufferSettings.DEFAULT_BACK_BUFFER_MS,
         )
     }
@@ -193,7 +195,9 @@ internal object NuvioExoPlayerPerformanceHelper {
         bufferForPlaybackAfterRebufferMs: Int,
         backBufferMs: Int,
     ): DefaultLoadControl {
-        val targetBufferBytes = (targetBufferMb.toLong() * 1024L * 1024L)
+        // Keep address space available for codecs in a 32-bit process.
+        val budgetMb = if (android.os.Process.is64Bit()) targetBufferMb else targetBufferMb.coerceAtMost(128)
+        val targetBufferBytes = (budgetMb.toLong() * 1024L * 1024L)
             .coerceAtMost(Int.MAX_VALUE.toLong())
             .toInt()
         if (ALLOCATOR_SEGMENT_SIZE != NATIVE_ARENA_CHUNK_SIZE) {
@@ -203,7 +207,7 @@ internal object NuvioExoPlayerPerformanceHelper {
                     "$NATIVE_ARENA_CHUNK_SIZE; native pooling is disabled",
             )
         }
-        Log.i(TAG, "native load control targetMb=$targetBufferMb backBufferMs=$backBufferMs")
+        Log.i(TAG, "native load control targetMb=$budgetMb backBufferMs=$backBufferMs")
         return DefaultLoadControl.Builder()
             .setAllocator(DefaultAllocator(true, ALLOCATOR_SEGMENT_SIZE, 64, true))
             .setTargetBufferBytes(targetBufferBytes)

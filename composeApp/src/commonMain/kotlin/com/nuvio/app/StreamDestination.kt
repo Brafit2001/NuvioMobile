@@ -32,6 +32,7 @@ import com.nuvio.app.features.player.PlayerSettingsRepository
 import com.nuvio.app.features.player.SubtitleRequestExtras
 import com.nuvio.app.features.player.resolveContentLanguage
 import com.nuvio.app.features.player.sanitizePlaybackHeaders
+import com.nuvio.app.features.player.updateMoviePrebuffer
 import com.nuvio.app.features.player.sanitizePlaybackResponseHeaders
 import com.nuvio.app.features.servers.ServerPlayback
 import com.nuvio.app.features.servers.serverPlaybackMessage
@@ -541,6 +542,9 @@ internal fun StreamDestination(
             return@LaunchedEffect
         }
         autoPlayHandled = true
+        if (launch.quickPlayLanguage != null) {
+            updateMoviePrebuffer(listOf(stream), selected = true)
+        }
         val serverResumeMs = serverResumePositionMs(stream)
         if (playerSettings.streamReuseLastLinkEnabled && stream.serverTarget == null) {
             val cacheKey = StreamLinkCacheRepository.contentKey(

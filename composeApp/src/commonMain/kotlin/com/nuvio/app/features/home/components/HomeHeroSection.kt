@@ -1,6 +1,7 @@
 package com.nuvio.app.features.home.components
 
 import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.MutatePriority
@@ -35,15 +36,14 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
@@ -54,10 +54,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import coil3.compose.AsyncImage
-import com.nuvio.app.core.ui.focusedAlignment
-import com.nuvio.app.core.ui.rememberBackdropFocusState
-import com.nuvio.app.core.ui.revealAlpha
+import com.nuvio.app.core.ui.LocalScreenActive
 import com.nuvio.app.core.ui.heroStretchHeight
 import com.nuvio.app.core.ui.LocalVerticalBarPadding
 import com.nuvio.app.core.ui.ScreenActivityEffect
@@ -174,11 +171,12 @@ fun HomeHeroSection(
             }
         }
         val currentPage = pagerState.currentPage
-        val visiblePages = listOf(
+        val nearbyPages = listOf(
             currentPage,
-            (currentPage - 1).coerceAtLeast(0),
             (currentPage + 1).coerceAtMost(pagerState.pageCount - 1),
+            (currentPage - 1).coerceAtLeast(0),
         ).distinct()
+        val visiblePages = nearbyPages
             .mapNotNull { index ->
                 val pageOffset = heroPageOffset(pagerState, index)
                 val visibility = (1f - abs(pageOffset)).coerceIn(0f, 1f)
@@ -193,6 +191,18 @@ fun HomeHeroSection(
                 }
             }
             .sortedBy(HeroPageLayer::visibility)
+        // Keep each request and its framing alive as its page moves on and off screen.
+        val indices = if (LocalScreenActive.current) {
+            nearbyPages.map { it % items.size }.distinct()
+        } else {
+            visiblePages.map { it.itemIndex }
+        }
+        val artwork = indices.associateWith { index ->
+            val item = items[index]
+            key(item.stableKey()) {
+                rememberHeroArtwork(item, heroWidthPx.toInt(), heroHeightPx.toInt(), layout)
+            }
+        }
         val currentItem = visiblePages
             .lastOrNull()
             ?.itemIndex
@@ -223,30 +233,26 @@ fun HomeHeroSection(
                         .height(layout.heroHeight)
                         .heroStretchZoom(stretchPx),
                 ) {
-                    visiblePages.forEach { layer ->
+                    for (layer in visiblePages) {
+                        val art = artwork.getValue(layer.itemIndex)
+                        val backdrop = art.backdrop ?: continue
                         key(layer.itemIndex) {
-                            val layerImageUrl = items[layer.itemIndex].banner ?: items[layer.itemIndex].poster
-                            val backdropFocus = rememberBackdropFocusState(layerImageUrl)
-                            AsyncImage(
-                                model = layerImageUrl,
+                            Image(
+                                painter = backdrop,
                                 contentDescription = items[layer.itemIndex].name,
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .graphicsLayer {
                                         val offset = scrollOffsetPx
                                         val scrollScale = heroBackgroundScrollScale(offset)
-                                        alpha = layer.visibility * backdropFocus.revealAlpha
+                                        alpha = layer.visibility
                                         translationX = -layer.offset * heroWidthPx * HERO_BACKGROUND_PARALLAX
                                         translationY = heroBackgroundScrollTranslationY(offset)
                                         scaleX = HERO_BACKGROUND_SCALE * scrollScale
                                         scaleY = HERO_BACKGROUND_SCALE * scrollScale
                                     },
-                                alignment = backdropFocus.focusedAlignment(
-                                    if (layout.isTablet) Alignment.TopCenter else Alignment.Center,
-                                ),
+                                alignment = art.alignment,
                                 contentScale = ContentScale.Crop,
-                                onSuccess = { state -> backdropFocus.onImageLoaded(state.result.image) },
-                                onError = { backdropFocus.onImageFailed() },
                             )
                         }
                     }
@@ -313,6 +319,7 @@ fun HomeHeroSection(
                                 ) {
                                     HeroContentBlock(
                                         item = item,
+                                        logo = artwork.getValue(layer.itemIndex).logo,
                                         layout = layout,
                                         showImdbRating = showImdbRating,
                                         showMdbListRatings = showMdbListRatings,
@@ -426,25 +433,21 @@ fun HomeHeroReservedSpace(
 @Composable
 private fun HeroContentBlock(
     item: MetaPreview,
+    logo: Painter?,
     layout: HomeHeroLayout,
     showImdbRating: Boolean,
     showMdbListRatings: Boolean,
     onItemClick: ((MetaPreview) -> Unit)?,
 ) {
-    var logoLoadError by remember(item.type, item.id, item.logo) {
-        mutableStateOf(false)
-    }
-    val logoUrl = item.logo?.takeIf { it.isNotBlank() }
-
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .animateContentSize(),
         horizontalAlignment = if (layout.isTablet) Alignment.Start else Alignment.CenterHorizontally,
     ) {
-        if (logoUrl != null && !logoLoadError) {
-            AsyncImage(
-                model = logoUrl,
+        if (logo != null) {
+            Image(
+                painter = logo,
                 contentDescription = item.name,
                 modifier = Modifier
                     .fillMaxWidth(layout.logoWidthFraction)
@@ -454,7 +457,6 @@ private fun HeroContentBlock(
                     },
                 alignment = if (layout.isTablet) Alignment.CenterStart else Alignment.Center,
                 contentScale = ContentScale.Fit,
-                onError = { logoLoadError = true },
             )
         } else {
             Text(
@@ -464,11 +466,7 @@ private fun HeroContentBlock(
                     .clickable(enabled = onItemClick != null) {
                         onItemClick?.invoke(item)
                     },
-                style = if (layout.isTablet) {
-                    MaterialTheme.typography.displaySmall
-                } else {
-                    MaterialTheme.typography.displaySmall
-                },
+                style = MaterialTheme.typography.displaySmall,
                 color = MaterialTheme.colorScheme.onBackground,
                 fontWeight = FontWeight.Black,
                 textAlign = if (layout.isTablet) TextAlign.Start else TextAlign.Center,

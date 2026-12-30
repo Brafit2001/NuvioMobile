@@ -120,6 +120,7 @@ actual fun PlatformPlayerSurface(
     useYoutubeChunkedPlayback: Boolean,
     modifier: Modifier,
     playWhenReady: Boolean,
+    initialAudioLanguage: String?,
     initialPositionMs: Long?,
     initialPositionRequestKey: String?,
     resizeMode: PlayerResizeMode,
@@ -159,6 +160,7 @@ actual fun PlatformPlayerSurface(
             useYoutubeChunkedPlayback = useYoutubeChunkedPlayback,
             modifier = modifier,
             playWhenReady = playWhenReady,
+            initialAudioLanguage = initialAudioLanguage,
             initialPositionMs = initialPositionMs,
             initialPositionRequestKey = initialPositionRequestKey,
             resizeMode = resizeMode,
@@ -182,6 +184,7 @@ actual fun PlatformPlayerSurface(
                 modifier = modifier,
                 playWhenReady = playWhenReady,
                 resizeMode = resizeMode,
+                initialAudioLanguage = initialAudioLanguage,
                 videoOutput = playerSettings.androidLibmpvVideoOutput,
                 hardwareDecodingEnabled = playerSettings.androidLibmpvHardwareDecodingEnabled,
                 yuv420pEnabled = playerSettings.androidLibmpvYuv420pEnabled,
@@ -218,6 +221,7 @@ private fun ExoPlayerSurface(
     useYoutubeChunkedPlayback: Boolean,
     modifier: Modifier,
     playWhenReady: Boolean,
+    initialAudioLanguage: String?,
     initialPositionMs: Long?,
     initialPositionRequestKey: String?,
     resizeMode: PlayerResizeMode,
@@ -260,6 +264,8 @@ private fun ExoPlayerSurface(
         useYoutubeChunkedPlayback,
         initialPositionRequestKey.orEmpty(),
     )
+    // Defer native font discovery until an embedded or external ASS subtitle is selected.
+    var assNeeded by remember(playerSourceKey) { mutableStateOf(false) }
     // Tracks whether an ASS track was actively selected and video effects need activation.
     // When this flips to true, the player remember key changes and player rebuilds with effects.
     var videoEffectsNeeded by remember(playerSourceKey) { mutableStateOf(false) }
@@ -338,7 +344,7 @@ private fun ExoPlayerSurface(
         playerSettings.vodCacheSizeMb,
     ) {
         val loopbackSource = isLoopbackPlaybackSource(sourceUrl)
-        val upstream = PlatformPlaybackDataSourceFactory.create(
+        val base = PlatformPlaybackDataSourceFactory.create(
             context = context,
             defaultRequestHeaders = sanitizedSourceHeaders,
             defaultResponseHeaders = sanitizedSourceResponseHeaders,
@@ -354,6 +360,9 @@ private fun ExoPlayerSurface(
         val adaptive = mimeType == MimeTypes.APPLICATION_M3U8 ||
             mimeType == MimeTypes.APPLICATION_MPD ||
             mimeType == MimeTypes.APPLICATION_SS
+        val upstream = if (!adaptive && !loopbackSource && !useYoutubeChunkedPlayback &&
+            StartupStreamPrebuffer.findEntry(sourceUrl, sanitizedSourceHeaders) != null
+        ) StartupPrebufferDataSource.Factory(base, sanitizedSourceHeaders) else base
         // A torrent response that closes early would be stored as the whole file.
         // The next open past that length then fails before the stream can resume.
         if (loopbackSource && playerSettings.vodCacheEnabled && !useYoutubeChunkedPlayback && !adaptive) {
@@ -422,6 +431,7 @@ private fun ExoPlayerSurface(
         playerSettings.bufferForPlaybackAfterRebufferMs,
         playerSettings.backBufferDurationMs,
         playerSettings.targetBufferSizeMb,
+        assNeeded,
         videoEffectsNeeded,
     ) {
         applyExoPlayerNativeMemory(playerSettings.exoNativeMemoryEnabled)
@@ -517,7 +527,7 @@ private fun ExoPlayerSurface(
             .setTrackSelector(trackSelector)
             .setLoadControl(loadControl)
 
-        val player = if (useLibass) {
+        val player = if (useLibass && assNeeded) {
             // Set render scale before building the player
             val scaleValue = when (playerSettings.libassRenderScale) {
                 "THREE_QUARTER" -> 0.75f
@@ -561,6 +571,11 @@ private fun ExoPlayerSurface(
                 .build()
         }
 
+        if (initialAudioLanguage != null) {
+            player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                .setPreferredAudioLanguages(*movieAudioLanguageTags(initialAudioLanguage).toTypedArray())
+                .build()
+        }
         player.applySubtitleTrackPreferences(
             preferredLanguage = playerSettings.preferredSubtitleLanguage,
             useForcedSubtitles = playerSettings.subtitleStyle.useForcedSubtitles,
@@ -569,6 +584,10 @@ private fun ExoPlayerSurface(
             useCustomSubtitles = false,
         )
         player
+    }
+
+    DisposableEffect(playerSourceKey) {
+        onDispose { StartupStreamPrebuffer.discard(sourceUrl, sanitizedSourceHeaders) }
     }
 
     val nowPlayingController = remember(context, exoPlayer) {
@@ -867,9 +886,7 @@ private fun ExoPlayerSurface(
                         exoPlayer.selectTrackByIndex(C.TRACK_TYPE_TEXT, idx)
                     }
                 }
-                // Trigger player rebuild with video effects when ASS track becomes selected
-                // and render mode is VIDEO_EFFECT.
-                if (!videoEffectsNeeded && useLibass && libassRenderMode != "OVERLAY") {
+                if (useLibass && !assNeeded) {
                     val hasSelectedAss = tracks.groups.any { group ->
                         group.isSelected && group.type == C.TRACK_TYPE_TEXT &&
                             (0 until group.length).any { i ->
@@ -882,8 +899,8 @@ private fun ExoPlayerSurface(
                                 group.getTrackFormat(i).sampleMimeType == MimeTypes.VIDEO_DOLBY_VISION
                             }
                     }
-                    if (hasSelectedAss && !hasDvVideo) {
-                        Log.d(TAG, "onTracksChanged: ASS track selected, triggering video effect rebuild")
+                    if (hasSelectedAss) {
+                        preserveAudioSelectionForReload("ASS subtitle")
                         // Save current subtitle selection to restore after rebuild.
                         // Find the selected text track index in the current tracks.
                         var selectedSubIdx = -1
@@ -902,7 +919,8 @@ private fun ExoPlayerSurface(
                             pendingSubtitleTrackIndex.add(selectedSubIdx)
                         }
                         fallbackStartPositionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
-                        videoEffectsNeeded = true
+                        videoEffectsNeeded = !hasDvVideo && libassRenderMode != "OVERLAY"
+                        assNeeded = true
                     }
                 }
                 dispatchExoPlayerSnapshot()
@@ -1138,6 +1156,13 @@ private fun ExoPlayerSurface(
                             "setSubtitleUri: subtitleConfig built, uri=${url.redactedForLogs()}, mime=${subtitleConfig.mimeType}, selectionFlags=${subtitleConfig.selectionFlags}"
                         )
                         attachedAddonSubtitleConfig = subtitleConfig
+                        if (useLibass && !assNeeded && resolvedMime == MimeTypes.TEXT_SSA) {
+                            fallbackStartPositionMs = currentPosition.coerceAtLeast(0L)
+                            videoEffectsNeeded = libassRenderMode != "OVERLAY" &&
+                                exoPlayer.videoFormat?.sampleMimeType != MimeTypes.VIDEO_DOLBY_VISION
+                            assNeeded = true
+                            return@launch
+                        }
                         val newMediaItem = currentMediaItem.buildUpon()
                             .setSubtitleConfigurations(listOf(subtitleConfig))
                             .build()
@@ -1292,7 +1317,7 @@ private fun ExoPlayerSurface(
                     }
                     syncLibassOverlay(
                         player = exoPlayer,
-                        enabled = useLibass,
+                        enabled = useLibass && assNeeded,
                         renderMode = libassRenderMode,
                         tunnelingEnabled = playerSettings.tunnelingEnabled,
                     )
@@ -1310,7 +1335,7 @@ private fun ExoPlayerSurface(
                 syncPlayerViewKeepScreenOn()
                 playerView.syncLibassOverlay(
                     player = exoPlayer,
-                    enabled = useLibass,
+                    enabled = useLibass && assNeeded,
                     renderMode = libassRenderMode,
                     tunnelingEnabled = playerSettings.tunnelingEnabled,
                 )
@@ -1332,6 +1357,7 @@ private fun LibmpvPlayerSurface(
     modifier: Modifier,
     playWhenReady: Boolean,
     resizeMode: PlayerResizeMode,
+    initialAudioLanguage: String?,
     videoOutput: AndroidLibmpvVideoOutput,
     hardwareDecodingEnabled: Boolean,
     yuv420pEnabled: Boolean,
@@ -1615,6 +1641,7 @@ private fun LibmpvPlayerSurface(
             sourceUrl = sourceUrl,
             sourceAudioUrl = sourceAudioUrl,
             requestHeaders = sanitizedSourceHeaders,
+            initialAudioLanguage = initialAudioLanguage,
             externalSubtitles = externalSubtitles,
             playWhenReady = latestPlayWhenReady.value,
         )
@@ -1784,6 +1811,7 @@ private class NuvioLibmpvView(
     }
 
     suspend fun loadSource(
+        initialAudioLanguage: String?,
         sourceUrl: String,
         sourceAudioUrl: String?,
         requestHeaders: Map<String, String>,
@@ -1803,6 +1831,9 @@ private class NuvioLibmpvView(
                 currentRequestHeaders = requestHeaders
                 currentExternalSubtitles = externalSubtitles
                 if (!sameSource) {
+                    if (initialAudioLanguage != null) {
+                        mpv.setPropertyString("alang", movieAudioLanguageTags(initialAudioLanguage).joinToString(","))
+                    }
                     loadCurrentSourceNow(playWhenReady = playWhenReady)
                 } else {
                     applyRequestHeadersNow(requestHeaders)

@@ -36,3 +36,19 @@ internal actual fun playbackCacheUsableSpaceBytes(): Long {
     val context = PlayerSettingsStorage.applicationContext() ?: return 0L
     return context.cacheDir.usableSpace.coerceAtLeast(0L)
 }
+
+internal fun movieAudioLanguageTags(language: String): List<String> = when (language.trim().lowercase(java.util.Locale.US)) {
+    "es-419" -> listOf("es-419", "es-mx", "es-la", "es", "spa")
+    "es" -> listOf("es-es", "es", "spa")
+    "pt-br" -> listOf("pt-br", "pt", "por")
+    "pt" -> listOf("pt-pt", "pt", "por")
+    "zh-tw" -> listOf("zh-tw", "zh-hant", "zh", "zho", "chi")
+    "zh", "zh-cn" -> listOf("zh-cn", "zh-hans", "zh", "zho", "chi")
+    else -> {
+        val normalized = language.trim().lowercase(java.util.Locale.US)
+        val iso3 = runCatching { java.util.Locale.forLanguageTag(normalized).isO3Language }
+            .getOrNull()
+            ?.takeIf { it.isNotBlank() && it != normalized }
+        listOfNotNull(normalized.takeIf { it.isNotBlank() }, iso3).distinct()
+    }
+}

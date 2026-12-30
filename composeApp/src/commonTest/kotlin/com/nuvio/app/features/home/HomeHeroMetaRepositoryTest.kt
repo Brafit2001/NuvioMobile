@@ -65,6 +65,22 @@ class HomeHeroMetaRepositoryTest {
     }
 
     @Test
+    fun `details fill missing artwork without replacing catalog images`() {
+        val details = MetaDetails(
+            id = preview.id, type = preview.type, name = preview.name,
+            background = "background", poster = "poster", logo = "logo",
+        )
+        val meta = HomeHeroMeta(details = details)
+        val merged = preview.copy(banner = " ", logo = "").withHeroMeta(meta)
+        assertEquals("background", merged.banner)
+        assertEquals("poster", merged.poster)
+        assertEquals("logo", merged.logo)
+
+        val catalog = preview.copy(banner = "banner", poster = "custom", logo = "local")
+        assertEquals(catalog, catalog.withHeroMeta(meta))
+    }
+
+    @Test
     fun `ratings attach without full meta`() {
         val ratings = listOf(MetaExternalRating(source = "imdb", value = 8.4))
 

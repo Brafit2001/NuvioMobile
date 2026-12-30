@@ -82,6 +82,7 @@ class HomeCatalogParserTest {
                       "id": "tt1",
                       "type": "movie",
                       "name": "One",
+                      "banner": " ",
                       "background": "https://img/background.jpg",
                       "landscapePoster": "https://img/landscape-1.jpg"
                     },

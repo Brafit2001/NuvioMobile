@@ -160,7 +160,10 @@ internal fun PlayerScreenRuntime.BindPlayerRuntimeEffects() {
 
         // A source that does not finish loading within the configured time counts as failed when
         // falling back to the next source. It has an effect only where that fallback applies.
-        val startupTimeoutSeconds = playerSettingsUiState.streamAutoPlayFallbackStartupTimeoutSeconds
+        val configuredTimeout = playerSettingsUiState.streamAutoPlayFallbackStartupTimeoutSeconds
+        val startupTimeoutSeconds = if (args.quickPlayLanguage != null && args.quickPlayFallbacks.isNotEmpty() &&
+            activeTorrentInfoHash == null && activeSourceUrl == autoSelectedSourceUrl
+        ) minOf(configuredTimeout, 6) else configuredTimeout
         delay(startupTimeoutSeconds * 1_000L)
         if (!initialLoadCompleted && errorMessage == null) {
             tryFallbackToNextSourceAfterError(
@@ -315,7 +318,9 @@ internal fun PlayerScreenRuntime.BindPlayerRuntimeEffects() {
         p2pResolvedSourceUrl,
         addonSubtitleFetchKey,
         networkCondition,
+        args.quickPlayLanguage != null && !initialLoadCompleted,
     ) {
+        if (args.quickPlayLanguage != null && !initialLoadCompleted) return@LaunchedEffect
         if (activeSourceUrl.startsWith("file:") && externalSubtitles.isNotEmpty()) return@LaunchedEffect
         val fetchKey = addonSubtitleFetchKey ?: return@LaunchedEffect
         // For P2P streams, wait until the local engine URL is available before
@@ -356,7 +361,10 @@ internal fun PlayerScreenRuntime.BindPlayerRuntimeEffects() {
     }
 
     LaunchedEffect(playbackSnapshot.isLoading, playerController, playerControllerSourceUrl, activeSourceUrl) {
-        if (!playbackSnapshot.isLoading) loadChaptersIfNeeded()
+        if (!playbackSnapshot.isLoading) {
+            if (args.quickPlayLanguage != null) delay(500)
+            loadChaptersIfNeeded()
+        }
     }
 
     LaunchedEffect(

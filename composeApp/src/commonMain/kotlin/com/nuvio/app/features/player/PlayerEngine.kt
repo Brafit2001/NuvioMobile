@@ -90,6 +90,7 @@ expect fun PlatformPlayerSurface(
     useYoutubeChunkedPlayback: Boolean = false,
     modifier: Modifier = Modifier,
     playWhenReady: Boolean = true,
+    initialAudioLanguage: String? = null,
     initialPositionMs: Long? = null,
     initialPositionRequestKey: String? = null,
     resizeMode: PlayerResizeMode = PlayerResizeMode.Fit,
@@ -100,3 +101,5 @@ expect fun PlatformPlayerSurface(
     onSnapshot: (PlayerPlaybackSnapshot) -> Unit,
     onError: (String?) -> Unit,
 )
+
+internal expect fun updateMoviePrebuffer(candidates: List<com.nuvio.app.features.streams.StreamItem>, selected: Boolean)

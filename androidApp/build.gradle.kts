@@ -88,6 +88,7 @@ android {
     sourceSets.getByName("full") {
         manifest.srcFile("src/full/AndroidManifest.xml")
         jniLibs.directories.add("../composeApp/src/full/jniLibs")
+        jniLibs.directories.add("../../tailnet/out/jni")
     }
 
     sourceSets.getByName("androidTest").assets.srcDir("../testFixtures")
@@ -212,6 +213,7 @@ dependencies {
     androidTestImplementation(libs.androidx.testExt.junit)
     androidTestImplementation(libs.androidx.activity.compose)
     androidTestImplementation(libs.compose.foundation)
+    androidTestImplementation("com.squareup.okhttp3:mockwebserver:5.3.2")
     androidTestImplementation("androidx.compose.ui:ui-test-junit4:${libs.versions.composeMultiplatform.get()}")
     debugImplementation("androidx.compose.ui:ui-test-manifest:${libs.versions.composeMultiplatform.get()}")
 }

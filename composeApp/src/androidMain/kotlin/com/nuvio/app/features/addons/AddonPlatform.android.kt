@@ -21,7 +21,6 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import java.net.Proxy
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
@@ -111,7 +110,7 @@ private fun buildAddonHttpClient(cache: Cache? = null): OkHttpClient =
         .followSslRedirects(true)
         .addInterceptor(NetworkErrorInterceptor())
         .addInterceptor(SentryNetworkBreadcrumbInterceptor())
-        .proxy(Proxy.NO_PROXY)
+        .apply { com.brafit.tailnet.Tailnet.configure(this, useSystemProxy = false) }
         .apply {
             if (cache != null) {
                 cache(cache)

@@ -55,6 +55,7 @@ actual fun PlatformPlayerSurface(
     useYoutubeChunkedPlayback: Boolean,
     modifier: Modifier,
     playWhenReady: Boolean,
+    initialAudioLanguage: String?,
     initialPositionMs: Long?,
     initialPositionRequestKey: String?,
     resizeMode: PlayerResizeMode,
@@ -524,3 +525,5 @@ private fun encodePlaybackHeadersForBridge(headers: Map<String, String>): String
         Json.encodeToString(sanitized)
     }.getOrNull()
 }
+
+internal actual fun updateMoviePrebuffer(candidates: List<com.nuvio.app.features.streams.StreamItem>, selected: Boolean) = Unit

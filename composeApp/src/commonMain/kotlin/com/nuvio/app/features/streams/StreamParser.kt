@@ -1,5 +1,7 @@
 package com.nuvio.app.features.streams
 
+import com.nuvio.media.NuvioMedia
+
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -55,6 +57,16 @@ object StreamParser {
                 streamType = normalizeStreamType(obj.string("type")),
                 clientResolve = clientResolve,
                 behaviorHints = StreamBehaviorHints(
+                    nuvioMedia = hintsObj?.objectValue("nuvioMedia")?.let { media ->
+                        NuvioMedia(
+                            source = (media["source"] as? JsonPrimitive)?.contentOrNull,
+                            cached = (media["cached"] as? JsonPrimitive)?.booleanOrNull,
+                            resolution = (media["resolution"] as? JsonPrimitive)?.intOrNull,
+                            audio = (media["audio"] as? JsonArray)?.mapNotNull {
+                                (it as? JsonPrimitive)?.contentOrNull
+                            }.orEmpty(),
+                        )
+                    },
                     bingeGroup = hintsObj?.string("bingeGroup"),
                     notWebReady = (hintsObj?.boolean("notWebReady") ?: false) || proxyHeaders != null,
                     videoHash = hintsObj?.string("videoHash"),

@@ -235,6 +235,9 @@ internal fun PlayerScreenRuntime.RenderPlayerRuntimeUi(
                     streamType = activeStreamType,
                     modifier = videoModifier,
                     playWhenReady = shouldPlay && !awaitingMovieAudio,
+                    initialAudioLanguage = args.quickPlayLanguage.takeIf {
+                        activeSourceUrl == autoSelectedSourceUrl && !isUserExplicitAudioSelection
+                    },
                     initialPositionMs = activeInitialPositionMs.takeIf { it > 0L },
                     initialPositionRequestKey = initialPositionRequestKey,
                     resizeMode = if (partyPanelInset > 0.dp) PlayerResizeMode.Fit else resizeMode,

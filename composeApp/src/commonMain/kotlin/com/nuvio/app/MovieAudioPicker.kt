@@ -1,12 +1,26 @@
 package com.nuvio.app
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -16,33 +30,35 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.nuvio.app.core.ui.DialogButton
-import com.nuvio.app.core.ui.DialogButtons
-import com.nuvio.app.core.ui.DialogOption
-import com.nuvio.app.core.ui.DialogSurface
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import coil3.compose.AsyncImage
 import com.nuvio.app.core.ui.NuvioLoadingIndicator
 import com.nuvio.app.core.ui.nuvio
 import com.nuvio.app.features.debrid.DebridSettingsRepository
+import com.nuvio.app.features.debrid.DirectDebridPlaybackResolver
 import com.nuvio.app.features.home.MetaPreview
 import com.nuvio.app.features.player.languageLabelForCode
+import com.nuvio.app.features.player.updateMoviePrebuffer
 import com.nuvio.app.features.streams.MovieAudioChoice
 import com.nuvio.app.features.streams.StreamLaunch
 import com.nuvio.app.features.streams.StreamsRepository
 import com.nuvio.app.features.streams.StreamsUiState
 import com.nuvio.app.features.streams.movieAudioChoices
 import com.nuvio.app.features.streams.resolveStreamResumeState
+import com.nuvio.app.features.watching.domain.isSeriesLikeWatchingContentType
 import com.nuvio.app.features.watchprogress.ContinueWatchingItem
 import com.nuvio.app.features.watchprogress.WatchProgressRepository
 import com.nuvio.app.features.watchprogress.shouldTreatAsInProgressForContinueWatching
 import com.nuvio.app.features.watchprogress.toContinueWatchingItem
-import com.nuvio.app.features.watching.domain.isSeriesLikeWatchingContentType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.action_close
 import nuvio.composeapp.generated.resources.home_movie_audio
@@ -150,7 +166,6 @@ internal fun MovieAudioPicker(
     val token = StreamsRepository.requestToken(movie.type, movie.videoId, manualSelection = true)
     var loading by remember(movie) { mutableStateOf(true) }
     var choices by remember(movie) { mutableStateOf(emptyList<MovieAudioChoice>()) }
-    var selected by remember(movie) { mutableStateOf<MovieAudioChoice?>(null) }
     var handedOff by remember(movie) { mutableStateOf(false) }
     val settings = remember(movie) { DebridSettingsRepository.snapshot() }
     suspend fun options(state: StreamsUiState) = withContext(Dispatchers.Default) {
@@ -160,35 +175,43 @@ internal fun MovieAudioPicker(
     DisposableEffect(movie) {
         StreamsRepository.reload(movie.type, movie.videoId, movie.parentMetaId, manualSelection = true)
         onDispose {
-            if (!handedOff && StreamsRepository.uiState.value.requestToken == token) StreamsRepository.clear()
+            if (!handedOff) {
+                updateMoviePrebuffer(emptyList(), selected = false)
+                if (StreamsRepository.uiState.value.requestToken == token) StreamsRepository.clear()
+            }
         }
     }
     LaunchedEffect(movie, p2pEnabled) {
         StreamsRepository.uiState.collectLatest { state ->
             if (state.requestToken != token) return@collectLatest
-            choices = options(state)
+            val next = options(state)
+            if (handedOff) return@collectLatest
+            choices = next
             loading = state.isAnyLoading
-        }
-    }
-    LaunchedEffect(selected) {
-        val pick = selected ?: return@LaunchedEffect
-        // Give slower add-ons a short chance to improve the chosen language without blocking on them.
-        val result = withTimeoutOrNull(1500) {
-            StreamsRepository.uiState.first { it.requestToken != token || !it.isAnyLoading }
-        } ?: StreamsRepository.uiState.value
-        if (result.requestToken != token) return@LaunchedEffect onDismiss()
-        val latest = options(result).firstOrNull { it.language == pick.language }
-        if (latest != null && StreamsRepository.playRankedSources(token, latest.streams)) {
-            handedOff = true
-            onPlay(movie.copy(quickPlayLanguage = pick.language))
-        } else {
-            selected = null
+            val candidates = next.mapNotNull { choice ->
+                val stream = choice.streams.firstOrNull() ?: return@mapNotNull null
+                // Only reuse an existing debrid link. Creating a new one requires a user selection.
+                DirectDebridPlaybackResolver.cachedPlayableStream(stream, null, null) ?: stream
+            }
+            if (!handedOff) updateMoviePrebuffer(candidates, selected = false)
         }
     }
     MovieAudioDialog(
-        title = movie.title, choices = choices, loading = loading, preparing = selected != null,
-        onSelect = { selected = it }, onDismiss = onDismiss, onDetails = onDetails,
-        onManual = { handedOff = true; onPlay(movie) },
+        title = movie.title, choices = choices, loading = loading, preparing = handedOff,
+        poster = movie.poster, backdrop = movie.background,
+        onSelect = { pick ->
+            // The row already holds ranked sources. Never wait for unrelated add-ons after a tap.
+            if (!handedOff && StreamsRepository.playRankedSources(token, pick.streams)) {
+                handedOff = true
+                onPlay(movie.copy(quickPlayLanguage = pick.language))
+            }
+        },
+        onDismiss = onDismiss, onDetails = onDetails,
+        onManual = {
+            updateMoviePrebuffer(emptyList(), selected = false)
+            handedOff = true
+            onPlay(movie)
+        },
     )
 }
 
@@ -202,40 +225,110 @@ internal fun MovieAudioDialog(
     onDismiss: () -> Unit,
     onDetails: () -> Unit,
     onManual: () -> Unit,
+    poster: String? = null,
+    backdrop: String? = null,
 ) {
     val tokens = MaterialTheme.nuvio
-    DialogSurface(onDismissRequest = onDismiss, title = title, message = stringResource(Res.string.home_movie_audio)) {
-        if (loading || preparing) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(tokens.spacing.listGap)) {
-                NuvioLoadingIndicator(size = tokens.icons.md)
-                Text(stringResource(if (preparing) Res.string.player_loading_preparing else Res.string.streams_finding_streams))
-            }
-        }
-        if (!preparing && choices.isNotEmpty()) {
-            LazyColumn(
-                modifier = Modifier.heightIn(max = 360.dp).weight(1f, fill = false),
-                verticalArrangement = Arrangement.spacedBy(tokens.spacing.listGap),
+    val space = tokens.spacing
+    val colors = tokens.colors
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        BoxWithConstraints(Modifier.fillMaxSize().background(colors.background)) {
+            val languageHeight = maxHeight * 0.38f
+            val portrait = maxHeight > maxWidth
+            val vertical = poster?.takeIf { it.isNotBlank() }
+            val horizontal = backdrop?.takeIf { it.isNotBlank() }
+            val artwork = if (portrait) vertical ?: horizontal else horizontal ?: vertical
+            AsyncImage(
+                model = artwork, contentDescription = null, contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(), alignment = Alignment.TopCenter,
+            )
+            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(
+                0f to Color.Transparent,
+                0.26f to Color.Black.copy(alpha = 0.10f),
+                0.68f to Color.Black.copy(alpha = 0.80f),
+                1f to Color.Black,
+            )))
+            Column(
+                modifier = Modifier.align(Alignment.BottomStart).fillMaxWidth().safeDrawingPadding()
+                    .verticalScroll(rememberScrollState()).padding(
+                        horizontal = space.screenHorizontal, vertical = space.cardPadding,
+                    ),
+                verticalArrangement = Arrangement.spacedBy(space.listGap),
             ) {
-                items(choices, key = { it.language }) { choice ->
-                    DialogOption(
-                        text = languageLabelForCode(choice.language),
-                        description = when (choice.resolution) {
-                            0 -> null
-                            2160 -> "4K"
-                            else -> "${choice.resolution}p"
-                        },
-                        selected = false, role = Role.Button, onClick = { onSelect(choice) },
-                        leading = { Text(movieLanguageFlag(choice.language), style = MaterialTheme.typography.titleLarge) },
+                Text(title, style = MaterialTheme.typography.headlineMedium, color = Color.White,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(space.listGap)) {
+                    Text(
+                        stringResource(when {
+                            preparing -> Res.string.player_loading_preparing
+                            loading && choices.isEmpty() -> Res.string.streams_finding_streams
+                            else -> Res.string.home_movie_audio
+                        }),
+                        style = MaterialTheme.typography.bodyLarge, color = colors.textSecondary,
                     )
+                    if (loading || preparing) NuvioLoadingIndicator(size = tokens.icons.md)
+                }
+                if (!preparing && choices.isNotEmpty()) {
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth().heightIn(max = languageHeight)
+                            .verticalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(space.controlGap),
+                        verticalArrangement = Arrangement.spacedBy(space.controlGap),
+                    ) {
+                        choices.forEachIndexed { index, choice ->
+                            androidx.compose.runtime.key(choice.language) {
+                                MovieLanguageChip(choice, highlighted = index == 0, onClick = { onSelect(choice) })
+                            }
+                        }
+                    }
+                } else if (!loading && !preparing) {
+                    Text(stringResource(Res.string.home_movie_no_audio), color = colors.textPrimary)
+                    Button(onClick = onManual) {
+                        Text(stringResource(Res.string.home_movie_streams))
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(space.controlGap)) {
+                    if (!preparing) TextButton(onClick = onDetails) {
+                        Text(stringResource(Res.string.home_view_details), color = colors.textSecondary)
+                    }
+                    TextButton(onClick = onDismiss) {
+                        Text(stringResource(Res.string.action_close), color = colors.textSecondary)
+                    }
                 }
             }
-        } else if (!loading && !preparing) {
-            Text(stringResource(Res.string.home_movie_no_audio))
-            DialogButton(text = stringResource(Res.string.home_movie_streams), onClick = onManual)
         }
-        DialogButtons {
-            if (!preparing) DialogButton(text = stringResource(Res.string.home_view_details), onClick = onDetails)
-            DialogButton(text = stringResource(Res.string.action_close), onClick = onDismiss)
+    }
+}
+
+@Composable
+private fun MovieLanguageChip(choice: MovieAudioChoice, highlighted: Boolean, onClick: () -> Unit) {
+    val tokens = MaterialTheme.nuvio
+    val color = if (highlighted) tokens.colors.textInverse else tokens.colors.textPrimary
+    Surface(
+        onClick = onClick, shape = tokens.shapes.chip,
+        color = if (highlighted) tokens.colors.textPrimary else tokens.colors.surfaceElevated,
+        contentColor = color,
+    ) {
+        Row(
+            Modifier.heightIn(min = 48.dp).padding(horizontal = tokens.spacing.cardPaddingCompact),
+            horizontalArrangement = Arrangement.spacedBy(tokens.spacing.controlGap),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            val media = choice.media
+            val flag = movieLanguageFlag(choice.language)
+            val name = if (choice.language == "es" && media?.castilian == true) "Castellano"
+                else languageLabelForCode(choice.language)
+            Text(flag)
+            Text(name, style = MaterialTheme.typography.labelLarge,
+                modifier = Modifier.weight(1f, fill = false), maxLines = 2, overflow = TextOverflow.Ellipsis)
+            choice.qualityLabel?.let { quality ->
+                Text(
+                    quality,
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.border(tokens.borders.thin, color.copy(alpha = 0.4f), RoundedCornerShape(4.dp))
+                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                )
+            }
         }
     }
 }

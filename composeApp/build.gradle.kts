@@ -156,6 +156,10 @@ abstract class GenerateRuntimeConfigsTask : DefaultTask() {
                 """
                 |package com.nuvio.app.features.details
                 |
+                |object FilmAffinityConfig {
+                |    const val BASE_URL = "${props.getProperty("FILMAFFINITY_BASE_URL", "")}"
+                |}
+                |
                 |object ImdbEpisodeRatingsConfig {
                 |    const val IMDB_RATINGS_API_BASE_URL = "${props.getProperty("IMDB_RATINGS_API_BASE_URL", "")}" 
                 |    const val IMDB_TAPFRAME_API_BASE_URL = "${props.getProperty("IMDB_TAPFRAME_API_BASE_URL", "")}" 

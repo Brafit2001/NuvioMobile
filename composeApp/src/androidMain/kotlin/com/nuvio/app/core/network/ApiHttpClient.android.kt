@@ -14,6 +14,7 @@ internal actual fun createApiHttpClient(): HttpClient = HttpClient(OkHttp) {
     }
     engine {
         config {
+            com.brafit.tailnet.Tailnet.configure(this)
             followRedirects(false)
             followSslRedirects(false)
             retryOnConnectionFailure(false)
